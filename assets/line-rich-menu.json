@@ -1,0 +1,14 @@
+{
+  "size": {"width": 2500, "height": 1686},
+  "selected": true,
+  "name": "家庭助理六格選單 2026-12",
+  "chatBarText": "家庭功能選單",
+  "areas": [
+    {"bounds": {"x": 0, "y": 186, "width": 833, "height": 750}, "action": {"type": "message", "label": "今日步數", "text": "/步數"}},
+    {"bounds": {"x": 833, "y": 186, "width": 834, "height": 750}, "action": {"type": "message", "label": "步數紀錄", "text": "/步數紀錄"}},
+    {"bounds": {"x": 1667, "y": 186, "width": 833, "height": 750}, "action": {"type": "message", "label": "行程列表", "text": "/行程"}},
+    {"bounds": {"x": 0, "y": 936, "width": 833, "height": 750}, "action": {"type": "message", "label": "新增行程", "text": "/行程 新增說明"}},
+    {"bounds": {"x": 833, "y": 936, "width": 834, "height": 750}, "action": {"type": "message", "label": "停課／恢復", "text": "/行程 停課說明"}},
+    {"bounds": {"x": 1667, "y": 936, "width": 833, "height": 750}, "action": {"type": "message", "label": "使用說明", "text": "/幫助"}}
+  ]
+}

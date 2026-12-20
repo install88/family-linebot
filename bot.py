@@ -21,7 +21,8 @@ from linebot import LineBotApi, WebhookHandler
 from linebot.exceptions import InvalidSignatureError
 
 from linebot.models import (
-    MessageEvent, TextMessage, TextSendMessage, JoinEvent
+    MessageEvent, TextMessage, TextSendMessage, JoinEvent,
+    QuickReply, QuickReplyButton, MessageAction,
 )
 
 app = Flask(__name__)
@@ -460,7 +461,10 @@ def handle_message(event):
     cmd = text.lstrip("/")
 
     try:
-        if cmd in ["幫助", "help"]:
+        if cmd in ["選單", "menu"]:
+            do_reply(reply_token, build_menu_message())
+
+        elif cmd in ["幫助", "help"]:
             do_reply(reply_token, build_help())
 
         elif cmd in ["步數", "媽媽步數"]:
@@ -709,6 +713,13 @@ def handle_event_command(arg):
     if not arg or arg == "查詢":
         return build_event_list()
 
+    if arg in ("說明", "新增說明"):
+        return event_help()
+    if arg == "停課說明":
+        return event_exception_help()
+    if arg.split()[0] in ("略過", "恢復"):
+        return update_event_exceptions(arg)
+
     if arg.startswith("刪除"):
         eid = arg.replace("刪除", "").strip()
         if eid.isdigit():
@@ -717,6 +728,52 @@ def handle_event_command(arg):
         return "格式：/行程 刪除 編號\n例：/行程 刪除 23"
 
     return parse_and_create_event(arg)
+
+
+def event_exception_help():
+    return (
+        "📅 略過／恢復某一天\n\n"
+        "先輸入 /行程 查看重複行程的編號，再輸入：\n"
+        "  /行程 略過 5 2027-01-01\n"
+        "  /行程 恢復 5 2027-01-01\n\n"
+        "一次可填多個日期：\n"
+        "  /行程 略過 5 2027-01-01 2027-01-08 2027-02-05\n\n"
+        "5 是範例行程編號，請依 /行程 列表確認。\n"
+        "略過只取消指定日的重複提醒，其他週照常。\n"
+        "不會自動新增或刪除另外的「停課」通知。"
+    )
+
+
+def update_event_exceptions(arg):
+    parts = arg.split()
+    if len(parts) < 3 or not parts[1].isdigit():
+        return "❌ 格式錯誤\n\n" + event_exception_help()
+    event_id = int(parts[1])
+    ev = next((e for e in db_get_events() if e["id"] == event_id), None)
+    if not ev or ev.get("recurring") != "weekly":
+        return f"❌ 找不到每週重複行程 #{event_id}，請先用 /行程 確認編號。"
+    dates = set()
+    for value in parts[2:]:
+        date = _parse_date(value)
+        try:
+            parsed = datetime.strptime(date or "", "%Y-%m-%d")
+        except ValueError:
+            return f"❌ 日期無效：{value}，請使用 YYYY-MM-DD。"
+        if parsed.weekday() != ev.get("weekday"):
+            return f"❌ {date} 不是此行程的{WEEKDAY_NAMES[ev['weekday']]}，尚未變更任何日期。"
+        dates.add(date)
+    skip_dates = db_get_event_skip_dates()
+    if skip_dates is None:
+        return "❌ 無法讀取原有排除日期，尚未變更，請稍後重試。"
+    previous = skip_dates.get(event_id, set())
+    updated = previous | dates if parts[0] == "略過" else previous - dates
+    if not _set_config(f"event_skip_dates:{event_id}", json.dumps(sorted(updated))):
+        return "❌ 排除日期儲存失敗，請稍後重試並用 /行程 確認。"
+    result = "已設定略過" if parts[0] == "略過" else "已恢復提醒"
+    return (
+        f"✅ {result}\n\n📌 #{event_id} {ev['title']}\n📅 " + "、".join(sorted(dates)) +
+        "\n\n其他週照常；另外新增的「停課」通知不變。"
+    )
 
 
 def parse_and_create_event(arg):
@@ -851,7 +908,9 @@ def build_event_list():
                 time_display = f"{ev['time']}～{ev['end_time']}"
             lines.append(f"  #{ev['id']} {ev.get('date', '?')} {time_display} {ev['title']}（提前{ev.get('remind_hours', 2)}小時）")
 
-    lines.append("\n刪除請輸入：/行程 刪除 編號")
+    lines.append("\n略過某一天：/行程 略過 編號 YYYY-MM-DD")
+    lines.append("恢復某一天：/行程 恢復 編號 YYYY-MM-DD")
+    lines.append("刪除整個行程：/行程 刪除 編號")
     return "\n".join(lines)
 
 
@@ -867,16 +926,41 @@ def event_help():
         "  /行程 每週五 14:00 15:00 運動 提前5小時\n\n"
         "查詢/刪除：\n"
         "  /行程 查詢\n"
-        "  /行程 刪除 23"
+        "  /行程 刪除 23\n\n"
+        "只略過／恢復某一天：\n"
+        "  /行程 略過 5 2027-01-01\n"
+        "  /行程 恢復 5 2027-01-01\n"
+        "  /行程 停課說明"
     )
 
 
 # ════════════════════════════════════════════════
 #  訊息內容建構
 # ════════════════════════════════════════════════
+MENU_ACTIONS = (
+    ("今日步數", "/步數"),
+    ("步數紀錄", "/步數紀錄"),
+    ("行程列表", "/行程"),
+    ("新增行程", "/行程 新增說明"),
+    ("停課／恢復", "/行程 停課說明"),
+    ("使用說明", "/幫助"),
+)
+
+
+def build_menu_message():
+    return TextSendMessage(
+        text="🏠 家庭助理選單\n請點下方按鈕。\n\n固定圖文選單位於與家庭助理的個別聊天室；群組可隨時輸入 /選單。",
+        quick_reply=QuickReply(items=[
+            QuickReplyButton(action=MessageAction(label=label, text=command))
+            for label, command in MENU_ACTIONS
+        ]),
+    )
+
+
 def build_help():
     return (
         "🤖 家庭助理指令表\n\n"
+        "  /選單 — 顯示可點選的功能按鈕\n\n"
         "👟 步數\n"
         "  /步數 — 今日步數\n"
         "  /步數紀錄 — 今日詳細\n"
@@ -890,7 +974,10 @@ def build_help():
         "  /行程 0405 14:00 15:00 媽媽復健\n"
         "  /行程 每週五 14:00 15:00 爸媽運動\n"
         "  /行程 每週五 14:00 運動 提前8小時\n"
-        "  /行程 刪除 編號\n\n"
+        "  /行程 刪除 編號\n"
+        "  /行程 略過 5 2027-01-01\n"
+        "  /行程 恢復 5 2027-01-01\n"
+        "  /行程 停課說明 — 略過日期的完整用法\n\n"
         "💡 指令前面 / 可加可不加\n"
         "輸入 /幫助 隨時查看此列表"
     )

@@ -28,11 +28,13 @@ class EventExceptionTests(unittest.TestCase):
         self.response = Mock(status_code=200, json=lambda: self.rows)
         self.api = Mock()
         self.mark = Mock()
+        self.save = Mock(return_value=True)
         for item in [patch.object(self.bot, '_load_group_id'),
                      patch.object(self.bot, 'GROUP_ID', 'offline-test-group'),
                      patch.object(self.bot, 'db_get_events', side_effect=lambda: self.events),
                      patch.object(self.bot, 'db_mark_event_notified', self.mark),
                      patch.object(self.bot, 'db_delete_event'),
+                     patch.object(self.bot, '_set_config', self.save),
                      patch.object(self.bot, 'line_bot_api', self.api),
                      patch.object(self.bot.http_requests, 'get', return_value=self.response)]:
             item.start()
@@ -112,6 +114,47 @@ class EventExceptionTests(unittest.TestCase):
     def test_list_warns_when_exceptions_unavailable(self):
         self.response.status_code = 503
         self.assertIn('排除日期讀取失敗', self.bot.build_event_list())
+
+    def test_skip_command_merges_dates_and_preserves_existing_exceptions(self):
+        message = self.bot.handle_event_command('略過 5 2027-01-15 20270122')
+        self.assertIn('已設定', message)
+        key, value = self.save.call_args.args
+        self.assertEqual(key, 'event_skip_dates:5')
+        self.assertEqual(json.loads(value), sorted(DATES + ['2027-01-15', '2027-01-22']))
+        self.assertIn('停課', message)
+
+    def test_restore_command_only_removes_requested_date(self):
+        message = self.bot.handle_event_command('恢復 5 2027-01-08')
+        self.assertIn('已恢復', message)
+        self.assertEqual(json.loads(self.save.call_args.args[1]), [DATES[0], DATES[2]])
+
+    def test_invalid_skip_commands_never_write(self):
+        for command in ['略過', '略過 five 2027-01-01', '略過 99 2027-01-01',
+                        '略過 5 2027-02-30', '略過 5 2027-01-02',
+                        '略過 5 2027-01-15 2027-01-02', '恢復 5 錯誤日期']:
+            with self.subTest(command=command):
+                self.assertNotIn('✅', self.bot.handle_event_command(command))
+        self.save.assert_not_called()
+
+    def test_one_time_event_cannot_have_weekly_exception(self):
+        self.events[0]['recurring'] = None
+        self.assertNotIn('✅', self.bot.handle_event_command('略過 5 2027-01-01'))
+        self.save.assert_not_called()
+
+    def test_config_read_failure_prevents_exception_write(self):
+        self.response.status_code = 503
+        self.assertNotIn('✅', self.bot.handle_event_command('略過 5 2027-01-15'))
+        self.save.assert_not_called()
+
+    def test_config_write_failure_does_not_claim_success(self):
+        self.save.return_value = False
+        self.assertNotIn('✅', self.bot.handle_event_command('略過 5 2027-01-15'))
+        self.save.assert_called_once()
+
+    def test_help_explains_skip_and_restore_commands(self):
+        for message in [self.bot.event_help(), self.bot.build_help(), self.bot.handle_event_command('說明')]:
+            self.assertIn('/行程 略過', message)
+            self.assertIn('/行程 恢復', message)
 
 
 if __name__ == '__main__':
