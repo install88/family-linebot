@@ -597,6 +597,31 @@ def manual_push():
 # ════════════════════════════════════════════════
 #  行程提醒（由外部 cron 呼叫）
 # ════════════════════════════════════════════════
+def db_get_event_skip_dates():
+    """Return per-event ISO dates; None means settings could not be safely read."""
+    try:
+        resp = http_requests.get(
+            f"{SUPABASE_URL}/rest/v1/config", headers=_supabase_headers(),
+            params={"select": "key,value", "key": "like.event_skip_dates:*"}, timeout=5,
+        )
+        if resp.status_code != 200:
+            raise ValueError("Unable to read event exceptions")
+        result = {}
+        for row in resp.json():
+            event_id = int(row["key"].removeprefix("event_skip_dates:"))
+            dates = json.loads(row["value"])
+            if not isinstance(dates, list):
+                raise ValueError("Expected date list")
+            for date in dates:
+                if not isinstance(date, str) or datetime.strptime(date, "%Y-%m-%d").strftime("%Y-%m-%d") != date:
+                    raise ValueError("Expected ISO date")
+            result[event_id] = set(dates)
+        return result
+    except (http_requests.RequestException, ValueError, TypeError, KeyError):
+        print("[提醒] 排除日期讀取失敗，暫緩重複行程提醒，下次檢查重試")
+        return None
+
+
 @app.route("/check-reminders", methods=["GET"])
 def check_reminders():
     _load_group_id()
@@ -610,6 +635,7 @@ def check_reminders():
     sent = 0
 
     events = db_get_events()
+    skip_dates = db_get_event_skip_dates() if any(e.get("recurring") == "weekly" for e in events) else {}
     for ev in events:
         # 已經今天通知過了
         if ev.get("last_notified") == today:
@@ -624,6 +650,8 @@ def check_reminders():
         should_notify = False
 
         if ev.get("recurring") == "weekly":
+            if skip_dates is None or today in skip_dates.get(ev["id"], set()):
+                continue
             if current_weekday == ev.get("weekday") and current_minutes >= remind_at and current_minutes < event_minutes:
                 should_notify = True
         elif ev.get("date") == today:
@@ -800,6 +828,7 @@ def build_event_list():
     onetime_events = [e for e in events if not e.get("recurring")]
 
     if recurring_events:
+        skip_dates = db_get_event_skip_dates()
         lines.append("🔁 重複行程")
         for ev in recurring_events:
             wd = WEEKDAY_NAMES[ev["weekday"]] if ev.get("weekday") is not None else "?"
@@ -807,6 +836,10 @@ def build_event_list():
             if ev.get("end_time"):
                 time_display = f"{ev['time']}～{ev['end_time']}"
             lines.append(f"  #{ev['id']} 每{wd} {time_display} {ev['title']}（提前{ev.get('remind_hours', 2)}小時）")
+            if skip_dates is None:
+                lines.append("    ⚠️ 排除日期讀取失敗，重複提醒暫緩並自動重試")
+            elif skip_dates.get(ev["id"]):
+                lines.append("    不提醒：" + "、".join(sorted(skip_dates[ev["id"]])))
 
     if onetime_events:
         if recurring_events:
